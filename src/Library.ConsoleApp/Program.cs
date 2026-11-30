@@ -39,7 +39,7 @@ catch (StorageException ex)
     SeedData.Populate(catalog, loans);
 }
 
-// Prenumeruojame po pradiniu duomenu ikelimo, kad jie nesukeltu pranesimu
+// subscribe po pradiniu duomenu ikelimo, kad jie nesukeltu pranesimu
 catalog.ItemAdded += item => Notify($"Added to catalog: {item}");
 loans.LoanClosed += (loan, fine) =>
 {
@@ -77,8 +77,14 @@ var menu = new ConsoleMenu("LIBRARY MANAGER")
     .Add('e', "Export catalog to CSV", commands.ExportCsv)
     .Add('s', "Settings (format, culture, sorting)", commands.ChangeSettings);
 
-// Po kiekvieno veiksmo busena issaugoma, todel nieko neprarandama net uzdarius langa
-menu.CommandExecuted += (_, e) => SaveChanges($"after '{e.Label}'");
+// Po kiekvieno sekmingo veiksmo busena issaugoma, todel nieko neprarandama net uzdarius langa.
+// Nepavykes veiksmas nutruksta su klaida pries pakeisdamas duomenis, todel saugoti nera ko
+// (be to, iseinant viskas issaugoma dar karta).
+menu.CommandExecuted += (_, e) =>
+{
+    if (!e.Failed)
+        SaveChanges($"after '{e.Label}'");
+};
 
 menu.Run(() => $"Today {LibraryConfig.Today.ToString("d", LibraryConfig.Culture)} | {catalog.Count} items | " +
                $"{loans.Members.Count} members | {loans.ActiveLoans.Count} on loan | culture {LibraryConfig.Culture.Name}" +

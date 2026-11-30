@@ -57,6 +57,8 @@ public abstract class LibraryItem : ILoanable, IComparable<LibraryItem>, IEquata
 
     internal void RestoreAsBorrowed() => IsAvailable = false;   // be TimesBorrowed++
 
+    internal static void ResetIds() => _nextId = 1;
+
     public int CompareTo(LibraryItem? other)
     {
         if (other is null) return 1;

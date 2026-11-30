@@ -10,7 +10,7 @@ public interface IRecord
     int Id { get; }
 }
 
-// Visi leidiniai vienoje lenteleje (TPH), rusis saugoma stulpelyje "Kind"
+// Visi leidiniai vienoje lenteleje (TPH), rusis saugoma stulpelyje 'kind'
 public abstract class ItemRecord : IRecord
 {
     public int Id { get; set; }
@@ -84,7 +84,7 @@ public class ActivityRecord
 {
     public int Id { get; set; }
     public DateTime LoggedAt { get; set; }      // tikras laikas
-    public DateTime LibraryDate { get; set; }   // bibliotekos data (gali buti "pasukta")
+    public DateTime LibraryDate { get; set; }   // bibliotekos data (gali buti "prasukta")
     public ActivityType Type { get; set; }
     public string Message { get; set; } = "";
 }

@@ -19,6 +19,8 @@ public sealed class Loan(LibraryItem item, Member member, DateTime borrowedOn)
         _nextId = Math.Max(_nextId, id + 1);
     }
 
+    internal static void ResetIds() => _nextId = 1;
+
     public int DaysOverdue() => Math.Max(0, ((ReturnedOn ?? LibraryConfig.Today) - DueOn).Days);
 
     public Money CalculateFine()

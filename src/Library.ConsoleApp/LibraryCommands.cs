@@ -61,15 +61,21 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans, Librar
             return;
         }
 
-        // Dirbama su kopija, nes PrintDetails perkelia atidaryta leidini i saraso prieki
+        // Kiekvienas atidarymas perkelia leidini i originalaus saraso prieki. Jei rodytume originala,
+        // numeriai po kiekvieno pasirinkimo pasislinktu, todel visa laika rodoma pradine kopija.
         var snapshot = _recentlyViewed.Clone();
-        int number = 1;
-        foreach (var item in snapshot)
-            Console.WriteLine($"  {number++}) {item:S}");
+        while (true)
+        {
+            int number = 1;
+            foreach (var item in snapshot)
+                Console.WriteLine($"  {number++}) {item:S}");
 
-        int choice = Input.ReadInt("Open which one (0 = none)", min: 0, max: snapshot.Count, defaultValue: 0);
-        if (choice > 0)
+            int choice = Input.ReadInt("Open which one (0 = back)", min: 0, max: snapshot.Count, defaultValue: 0);
+            if (choice == 0)
+                return;
             PrintDetails(snapshot[choice - 1]);
+            Console.WriteLine();
+        }
     }
 
     public void AddItem()
@@ -282,6 +288,18 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans, Librar
         var idle = loans.Members.Where(m => m.ActiveLoans.Count == 0 && m.History.Count == 0).ToList();
         if (idle.Count > 0)
             Console.WriteLine($"Members who never borrowed: {idle.JoinWith(m => m.Name)}");
+
+        Console.WriteLine("Loans and late returns by month:");
+        var byMonth = loans.AllLoans()
+            .GroupBy(loan =>
+            {
+                var (year, month, _) = loan.BorrowedOn;   // DateTime isplestinis dekonstruktorius
+                return (Year: year, Month: month);
+            })
+            .OrderBy(g => g.Key)
+            .Select(g => (g.Key, Count: g.Count(), Late: g.Count(loan => loan.DaysOverdue() > 0)));
+        foreach (var ((year, month), count, late) in byMonth)
+            Console.WriteLine($"  {year}-{month:D2}  {count.Pluralize("loan")}, {late} late");
 
         Console.WriteLine("Due in the next 7 days:");
         int shown = 0;

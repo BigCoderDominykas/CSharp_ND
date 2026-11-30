@@ -7,6 +7,15 @@ public static class SeedData
 {
     public static void Populate(Catalog catalog, LoanService loans)
     {
+        if (catalog.Count > 0 || loans.Members.Count > 0)
+            throw new InvalidOperationException("Sample data can only be added to an empty library.");
+
+        // Jei pries tai nepavyko ikelti duomenu bazes, skaitliukai jau pajudeje. Pavyzdines paskolos
+        // zemiau naudoja konkrecius id (1, 3, 16), todel numeracija pradedama is naujo.
+        LibraryItem.ResetIds();
+        Member.ResetIds();
+        Loan.ResetIds();
+
         catalog.AddRange(
             CreateBook("Dune", "Frank Herbert", "978-0-441-17271-9", 1965, 896, Genre.Fiction | Genre.Fantasy),
             CreateBook("The Hobbit", "J. R. R. Tolkien", "978-0-261-10221-7", 1937, 310, Genre.Fiction | Genre.Fantasy | Genre.Kids),

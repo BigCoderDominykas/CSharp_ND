@@ -41,6 +41,8 @@ public class Member
         _nextId = Math.Max(_nextId, id + 1);
     }
 
+    internal static void ResetIds() => _nextId = 1;
+
     // Negalima sumoket daugiau nei esi skolingas
     public Money PayFine(Money amount)
     {

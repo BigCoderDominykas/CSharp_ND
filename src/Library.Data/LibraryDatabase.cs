@@ -11,8 +11,6 @@ namespace Library.Data;
 public sealed record MonthlyLoans(int Year, int Month, int Count);
 public sealed record BorrowerStats(string Name, int Loans, int LateReturns, Money FinesCharged);
 
-// Bibliotekos busenos saugojimas SQLite duomenu bazeje per Entity Framework.
-// Kiekvienai operacijai sukuriamas naujas trumpalaikis DbContext.
 public sealed class LibraryDatabase(string filePath)
 {
     private bool _created;
@@ -38,17 +36,27 @@ public sealed class LibraryDatabase(string filePath)
         foreach (var record in db.Members.AsNoTracking().OrderBy(m => m.Id))
             loans.RestoreMember(RecordMapper.ToDomain(record));
 
-        foreach (var record in db.Loans.AsNoTracking().OrderBy(l => l.BorrowedOn).ThenBy(l => l.Id))
-            loans.RestoreLoan(RecordMapper.ToDomain(record, catalog.Get(record.ItemId), loans.GetMember(record.MemberId)));
+        try
+        {
+            foreach (var record in db.Loans.AsNoTracking().OrderBy(l => l.BorrowedOn).ThenBy(l => l.Id))
+                loans.RestoreLoan(RecordMapper.ToDomain(record, catalog.Get(record.ItemId), loans.GetMember(record.MemberId)));
 
-        foreach (var entry in db.Waitlist.AsNoTracking().OrderBy(w => w.ItemId).ThenBy(w => w.Position))
-            loans.RestoreWaitlistEntry(entry.ItemId, loans.GetMember(entry.MemberId));
+            foreach (var entry in db.Waitlist.AsNoTracking().OrderBy(w => w.ItemId).ThenBy(w => w.Position))
+                loans.RestoreWaitlistEntry(entry.ItemId, loans.GetMember(entry.MemberId));
+        }
+        catch (ItemNotFoundException ex)
+        {
+            throw new StorageException($"The database refers to item #{ex.ItemId}, which does not exist.", ex);
+        }
+        catch (MemberNotFoundException ex)
+        {
+            throw new StorageException($"The database refers to member #{ex.MemberId}, who does not exist.", ex);
+        }
 
         LoadSettings(db);
         return true;
     });
 
-    // Iraso visa busena. Esamos eilutes atnaujinamos, naujos pridedamos - EF pats nustato, kas pasikeite.
     public int Save(Catalog catalog, LoanService loans) => Execute("save the library", db =>
     {
         Upsert(db, catalog.Select(item => RecordMapper.ToRecord(item)));
@@ -71,8 +79,6 @@ public sealed class LibraryDatabase(string filePath)
         });
         return db.SaveChanges();
     });
-
-    // ----- Ataskaitos: LINQ uzklausos, kurias EF isvercia i SQL -----
 
     public IReadOnlyList<ActivityRecord> RecentActivity(int count) => Execute("read the activity log", db =>
         db.Activity.AsNoTracking().OrderByDescending(a => a.Id).Take(count).ToList());
@@ -127,7 +133,9 @@ public sealed class LibraryDatabase(string filePath)
         {
             throw;
         }
-        catch (Exception ex) when (ex is DbException or DbUpdateException or LibraryException or InvalidOperationException)
+        // Tik duomenu bazes ir duomenu klaidos. Kitos (pvz. InvalidOperationException) reiskia klaida kode,
+        // todel jos neslepiamos po "nepavyko issaugoti" pranesimu.
+        catch (Exception ex) when (ex is DbException or DbUpdateException or LibraryException)
         {
             throw new StorageException($"Could not {action}: {ex.GetBaseException().Message}", ex);
         }

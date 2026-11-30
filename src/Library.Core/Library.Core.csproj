@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Duomenu bazes sluoksnis atkuria id ir busena per internal metodus -->
+    <InternalsVisibleTo Include="Library.Data" />
+  </ItemGroup>
+
 </Project>

@@ -1,3 +1,4 @@
+using Library.Core.Exceptions;
 using Library.Core.Models;
 
 namespace Library.Core.Services;
@@ -9,6 +10,7 @@ public class LoanService(Catalog catalog)
     private readonly Dictionary<int, Queue<Member>> _waitlists = new();   // leidinio id -> laukiantys
     private List<Loan>? _overdueCache;
 
+    public event Action<Loan>? LoanOpened;
     public event Action<Loan, Money>? LoanClosed;
     public event Action<Member, LibraryItem>? ItemReservedFor;
 
@@ -16,7 +18,35 @@ public class LoanService(Catalog catalog)
     public IReadOnlyCollection<Loan> ActiveLoans => _activeLoans.Values;
 
     public Member? FindMember(int id) => _members.GetValueOrDefault(id);
+    public Member GetMember(int id) => FindMember(id) ?? throw new MemberNotFoundException(id);
     public Loan? FindLoan(int itemId) => _activeLoans.GetValueOrDefault(itemId);
+
+    // Visos paskolos: dabartines ir jau grazintos
+    public IEnumerable<Loan> AllLoans() => _activeLoans.Values.Concat(_members.Values.SelectMany(m => m.History));
+
+    // Iteratorius: paskolos, kuriu terminas baigiasi per artimiausias dienas
+    public IEnumerable<Loan> DueWithin(int days)
+    {
+        var limit = LibraryConfig.Today.AddDays(days);
+        foreach (var loan in _activeLoans.Values.OrderBy(l => l.DueOn))
+        {
+            if (loan.DueOn > limit)
+                yield break;   // toliau eina tik velesni terminai
+            if (loan.DaysOverdue() == 0)
+                yield return loan;
+        }
+    }
+
+    // Iteratorius per visas laukimo eiles: (leidinio id, vieta eileje, narys)
+    public IEnumerable<(int ItemId, int Position, Member Member)> WaitlistEntries()
+    {
+        foreach (var (itemId, queue) in _waitlists)
+        {
+            int position = 1;
+            foreach (var member in queue)
+                yield return (itemId, position++, member);
+        }
+    }
 
     public Member RegisterMember(string name, MembershipTier tier = MembershipTier.Basic, int? maxLoans = null, int age = 18)
     {
@@ -75,6 +105,7 @@ public class LoanService(Catalog catalog)
         member.ActiveLoans.Add(loan);
         _activeLoans[itemId] = loan;
         _overdueCache = null;
+        LoanOpened?.Invoke(loan);
         message = $"{member.Name} borrowed '{item.Title}', due {loan.DueOn:yyyy-MM-dd}.";
         return true;
     }
@@ -116,5 +147,30 @@ public class LoanService(Catalog catalog)
 
         queue.Enqueue(member);
         return $"'{item.Title}' is on loan. {member.Name} is number {queue.Count} on the waiting list.";
+    }
+
+    // Toliau - metodai duomenu atkurimui is duomenu bazes. Jie nekelia ivykiu ir netikrina taisykliu.
+    internal void RestoreMember(Member member) => _members.Add(member.Id, member);
+
+    internal void RestoreLoan(Loan loan)
+    {
+        if (loan.ReturnedOn is null)
+        {
+            loan.Item.RestoreAsBorrowed();
+            loan.Member.ActiveLoans.Add(loan);
+            _activeLoans[loan.Item.Id] = loan;
+        }
+        else
+        {
+            loan.Member.History.Add(loan);
+        }
+        _overdueCache = null;
+    }
+
+    internal void RestoreWaitlistEntry(int itemId, Member member)
+    {
+        var queue = _waitlists.GetValueOrDefault(itemId);
+        queue ??= _waitlists[itemId] = new Queue<Member>();
+        queue.Enqueue(member);
     }
 }

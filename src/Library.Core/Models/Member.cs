@@ -8,7 +8,7 @@ public class Member
 {
     private static int _nextId = 1;
 
-    public int Id { get; } = _nextId++;
+    public int Id { get; private set; } = _nextId++;
     public string Name { get; }
     public MembershipTier Tier { get; }
     public int MaxLoans { get; }
@@ -34,6 +34,12 @@ public class Member
     public bool CanBorrow => ActiveLoans.Count < MaxLoans && !HasUnpaidFines;
 
     public void AddFine(Money amount) => OutstandingFines += amount;
+
+    internal void RestoreId(int id)
+    {
+        Id = id;
+        _nextId = Math.Max(_nextId, id + 1);
+    }
 
     // Negalima sumoket daugiau nei esi skolingas
     public Money PayFine(Money amount)

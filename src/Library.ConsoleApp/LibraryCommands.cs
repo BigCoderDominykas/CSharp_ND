@@ -1,17 +1,22 @@
 using System.Globalization;
 using Library.ConsoleApp.UI;
+using Library.Core.Collections;
+using Library.Core.Extensions;
 using Library.Core.Models;
 using Library.Core.Services;
+using Library.Data;
 
 namespace Library.ConsoleApp;
 
-// Veiksmai, kuriuos iskviecia meniu punktai
-internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
+// Veiksmai, kuriuos iskviecia meniu punktai. database == null, jei duomenu baze nepasiekiama.
+internal sealed class LibraryCommands(Catalog catalog, LoanService loans, LibraryDatabase? database)
 {
     private const int PageSize = 6;
     private string _format = "C";
     private string _orderName = "title";
     private LibraryItem[]? _lastResults;   // paskutines paieskos rezultatai
+    private readonly RecentList<LibraryItem> _recentlyViewed = new(5);
+    private readonly RecentList<string> _recentSearches = new(3);
 
     private Comparison<LibraryItem> Order => Catalog.SortOrders[_orderName];
     private static CultureInfo Culture => LibraryConfig.Culture;
@@ -45,12 +50,26 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
             return;
         }
 
-        Console.WriteLine(item.ToString("L", Culture));
-        Console.WriteLine(Catalog.Describe(item));
-        Console.WriteLine(loans.FindLoan(id)?.ToString() ?? "Not on loan right now.");
-        var waiting = loans.WaitingFor(id).Select(m => m.Name).ToList();
-        if (waiting.Count > 0)
-            Console.WriteLine($"Waiting list: {string.Join(", ", waiting)}");
+        PrintDetails(item);
+    }
+
+    public void ShowRecentlyViewed()
+    {
+        if (_recentlyViewed.Count == 0)
+        {
+            Console.WriteLine("You have not opened any items yet. Use 'Item details' first.");
+            return;
+        }
+
+        // Dirbama su kopija, nes PrintDetails perkelia atidaryta leidini i saraso prieki
+        var snapshot = _recentlyViewed.Clone();
+        int number = 1;
+        foreach (var item in snapshot)
+            Console.WriteLine($"  {number++}) {item:S}");
+
+        int choice = Input.ReadInt("Open which one (0 = none)", min: 0, max: snapshot.Count, defaultValue: 0);
+        if (choice > 0)
+            PrintDetails(snapshot[choice - 1]);
     }
 
     public void AddItem()
@@ -77,7 +96,7 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
         var mode = Input.Choose("Search by", "Title or creator", "Genres", "Several conditions");
         var condition = mode switch
         {
-            "Title or creator" => TextCondition(Input.ReadText("Text to find")),
+            "Title or creator" => TextCondition(ReadSearchText()),
             "Genres" => GenreCondition(Input.ReadGenres("Genres", allowNone: false), Input.Confirm("Must have ALL of these genres?")),
             _ => BuildCombinedCondition(),
         };
@@ -91,17 +110,16 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
 
     public void EditGenres()
     {
-        if (!catalog.TryGet(Input.ReadInt("Item id", min: 1), out var item))
-        {
-            Console.WriteLine("No such item.");
-            return;
-        }
+        var item = catalog.Get(Input.ReadInt("Item id", min: 1));   // ItemNotFoundException pagauna meniu
 
         var before = item.Genres;
         Console.WriteLine($"Current: {before.ToBits()}  {before.ToDisplay()}");
         var action = Input.Choose("What to do", "Add", "Remove", "Toggle", "Replace");
         var genres = Input.ReadGenres("Genres");
-        item.Genres = action switch
+
+        // Pakeitimas pirma pritaikomas kopijai, originalas keiciamas tik patvirtinus
+        var preview = item.Clone();
+        preview.Genres = action switch
         {
             "Add" => before.With(genres),
             "Remove" => before.Without(genres),
@@ -111,7 +129,17 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
 
         Console.WriteLine($"Before:  {before.ToBits()}  {before.ToDisplay()}");
         Console.WriteLine($"Change:  {genres.ToBits()}  ({action})");
-        Console.WriteLine($"After:   {item.Genres.ToBits()}  {item.Genres.ToDisplay()}");
+        Console.WriteLine($"After:   {preview.Genres.ToBits()}  {preview.Genres.ToDisplay()}");
+
+        if (Input.Confirm("Save this change?"))
+        {
+            item.Genres = preview.Genres;
+            Console.WriteLine("Saved.");
+        }
+        else
+        {
+            Console.WriteLine($"Discarded, '{item.Title}' still has: {item.Genres.ToDisplay()}");
+        }
     }
 
     public void ShowStatistics()
@@ -219,9 +247,155 @@ internal sealed class LibraryCommands(Catalog catalog, LoanService loans)
         PrintItems(catalog.GetPage(..3, Order));
     }
 
+    public void ShowReports()
+    {
+        Console.WriteLine("Items by kind:");
+        var byKind = from item in catalog
+                     group item by item.Kind into kindGroup
+                     orderby kindGroup.Count() descending
+                     select new { Kind = kindGroup.Key, Total = kindGroup.Count(), OnLoan = kindGroup.Count(i => !i.IsAvailable) };
+        foreach (var row in byKind)
+            Console.WriteLine($"  {row.Kind,-9} {row.Total,3} total, {row.OnLoan} on loan");
+
+        Console.WriteLine("Average book length by genre:");
+        var books = catalog.OfType<Book>().ToList();
+        foreach (var genre in Genre.All.Split())
+        {
+            var matching = books.WithAnyGenre(genre).ToList();
+            if (matching.Count > 0)
+                Console.WriteLine($"  {genre,-11} {matching.Average(b => b.Pages),5:F0} pages  ({matching.Count.Pluralize("book")})");
+        }
+
+        Console.WriteLine("Most active members (all loans):");
+        var mostActive = loans.AllLoans()
+            .GroupBy(loan => loan.Member)
+            .Select(g => new { Member = g.Key, Count = g.Count(), Fines = g.SumMoney(loan => loan.CalculateFine()) })
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Member.Name)
+            .Take(3);
+        foreach (var row in mostActive)
+        {
+            var (name, tier, _) = row.Member;
+            Console.WriteLine($"  {name} [{tier}]: {row.Count.Pluralize("loan")}, fines {row.Fines.ToString("C", Culture)}");
+        }
+
+        var idle = loans.Members.Where(m => m.ActiveLoans.Count == 0 && m.History.Count == 0).ToList();
+        if (idle.Count > 0)
+            Console.WriteLine($"Members who never borrowed: {idle.JoinWith(m => m.Name)}");
+
+        Console.WriteLine("Due in the next 7 days:");
+        int shown = 0;
+        foreach (var (item, member, dueOn) in loans.DueWithin(7))
+        {
+            Console.WriteLine($"  {dueOn.ToIsoDate()} (in {dueOn.DaysUntil().Pluralize("day")})  {item:T} - {member.Name}");
+            shown++;
+        }
+        if (shown == 0)
+            Console.WriteLine("  nothing");
+    }
+
+    public void ShowMemberCard()
+    {
+        var member = loans.GetMember(Input.ReadInt("Member id", min: 1));   // MemberNotFoundException pagauna meniu
+        var (name, tier, fines) = member;
+        Console.WriteLine($"{name}, {tier} member, age {member.Age}, owes {fines.ToString("C", Culture)}");
+
+        var allLoans = member.ActiveLoans.Concat(member.History).OrderByDescending(l => l.BorrowedOn).ToList();
+        if (allLoans.Count == 0)
+        {
+            Console.WriteLine("  Has not borrowed anything yet.");
+            return;
+        }
+
+        foreach (var loan in allLoans)
+            Console.WriteLine($"  {loan.BorrowedOn.ToIsoDate()}  {loan}");
+
+        // Megstamiausi zanrai pagal visus pasiskolintus leidinius
+        var favourites = allLoans
+            .SelectMany(loan => loan.Item.Genres.Split())
+            .GroupBy(genre => genre)
+            .OrderByDescending(g => g.Count())
+            .Take(3)
+            .JoinWith(g => $"{g.Key} ({g.Count()})");
+        Console.WriteLine($"Favourite genres: {(favourites.Length > 0 ? favourites : "-")}");
+
+        var waitingFor = catalog.Where(item => loans.WaitingFor(item.Id).Contains(member)).ToList();
+        if (waitingFor.Count > 0)
+            Console.WriteLine($"Waiting for: {waitingFor.JoinWith(item => item.Title)}");
+    }
+
+    public void ShowDatabaseHistory()
+    {
+        if (database is null)
+        {
+            Console.WriteLine("The database is not available in this session.");
+            return;
+        }
+
+        Console.WriteLine($"Database file: {database.FilePath}");
+        Console.WriteLine($"Items stored: {database.ItemsByKind().JoinWith(pair => $"{pair.Key} {pair.Value}")}");
+
+        Console.WriteLine("Loans per month:");
+        foreach (var (year, month, count) in database.LoansPerMonth())
+            Console.WriteLine($"  {year}-{month:D2}  {new string('#', count)} {count}");
+
+        Console.WriteLine("Top borrowers:");
+        foreach (var row in database.TopBorrowers(5))
+            Console.WriteLine($"  {row.Name,-22} {row.Loans.Pluralize("loan"),-9} late {row.LateReturns}, fines {row.FinesCharged.ToString("C", Culture)}");
+
+        var never = database.NeverBorrowed();
+        Console.WriteLine($"Never borrowed ({never.Count}): {never.Take(5).JoinWith()}{(never.Count > 5 ? ", ..." : "")}");
+
+        Console.WriteLine("Latest activity:");
+        var activity = database.RecentActivity(10);
+        foreach (var entry in activity)
+            Console.WriteLine($"  {entry.LibraryDate.ToIsoDate()}  {entry.Type,-9}  {entry.Message}");
+        if (activity.Count == 0)
+            Console.WriteLine("  nothing yet - borrow, return or add something");
+    }
+
+    public void ExportCsv()
+    {
+        var name = Input.ReadText("File name", required: false);
+        var lines = catalog
+            .Select(item => string.Join(",", item.Id, item.Kind, item.Title.ToCsvField(), item.Creator.ToCsvField(),
+                item.Year, item.Genres.ToDisplay().ToCsvField(), item.IsAvailable ? "yes" : "no"))
+            .Prepend("Id,Kind,Title,Creator,Year,Genres,Available");
+
+        try
+        {
+            var path = Path.GetFullPath(name.Length > 0 ? name : "catalog.csv");
+            File.WriteAllLines(path, lines);
+            Console.WriteLine($"Exported {catalog.Count.Pluralize("item")} to {path}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Console.WriteLine($"Could not write the file: {ex.Message}");
+        }
+    }
+
+    private void PrintDetails(LibraryItem item)
+    {
+        Console.WriteLine(item.ToString("L", Culture));
+        Console.WriteLine(Catalog.Describe(item));
+        Console.WriteLine(loans.FindLoan(item.Id)?.ToString() ?? "Not on loan right now.");
+        var waiting = loans.WaitingFor(item.Id).Select(m => m.Name).ToList();
+        if (waiting.Count > 0)
+            Console.WriteLine($"Waiting list: {string.Join(", ", waiting)}");
+        _recentlyViewed.Add(item);
+    }
+
+    private string ReadSearchText()
+    {
+        if (_recentSearches.Count > 0)
+            Console.WriteLine($"  Recent searches: {_recentSearches.JoinWith(text => $"\"{text}\"")}");
+        var text = Input.ReadText("Text to find");
+        _recentSearches.Add(text);
+        return text;
+    }
+
     private static Predicate<LibraryItem> TextCondition(string text) => item =>
-        item.Title.Contains(text, StringComparison.CurrentCultureIgnoreCase) ||
-        item.Creator.Contains(text, StringComparison.CurrentCultureIgnoreCase);
+        item.Title.ContainsIgnoreCase(text) || item.Creator.ContainsIgnoreCase(text);
 
     private static Predicate<LibraryItem> GenreCondition(Genre genres, bool matchAll) =>
         item => matchAll ? item.Genres.HasAll(genres) : item.Genres.HasAny(genres);

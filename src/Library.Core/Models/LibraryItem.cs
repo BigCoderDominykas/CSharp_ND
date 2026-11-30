@@ -4,12 +4,12 @@ using Library.Core.Services;
 
 namespace Library.Core.Models;
 
-public abstract class LibraryItem : ILoanable, IComparable<LibraryItem>, IEquatable<LibraryItem>, IFormattable
+public abstract class LibraryItem : ILoanable, IComparable<LibraryItem>, IEquatable<LibraryItem>, IFormattable, ICloneable
 {
     private const string RowFormat = "{0,4} | {1,-8} | {2,-32} | {3,-20} | {4,4} | {5,9} | {6}";
     private static int _nextId = 1;
 
-    public int Id { get; } = _nextId++;
+    public int Id { get; private set; } = _nextId++;
     public string Title { get; }
     public int Year { get; }
     public Genre Genres { get; set; }
@@ -40,6 +40,22 @@ public abstract class LibraryItem : ILoanable, IComparable<LibraryItem>, IEquata
     }
 
     public void MarkReturned() => IsAvailable = true;
+
+    // Visi laukai yra reiksmes arba nekeiciami objektai (string, Isbn), todel MemberwiseClone
+    // duoda pilnai nepriklausoma kopija. Kopija turi ta pati Id - tai tas pats leidinys, ne naujas egzempliorius.
+    public LibraryItem Clone() => (LibraryItem)MemberwiseClone();
+
+    object ICloneable.Clone() => Clone();
+
+    // Naudojama tik ikeliant is duomenu bazes, kad id ir statistika liktu tokie patys
+    internal void Restore(int id, int timesBorrowed)
+    {
+        Id = id;
+        TimesBorrowed = timesBorrowed;
+        _nextId = Math.Max(_nextId, id + 1);
+    }
+
+    internal void RestoreAsBorrowed() => IsAvailable = false;   // be TimesBorrowed++
 
     public int CompareTo(LibraryItem? other)
     {

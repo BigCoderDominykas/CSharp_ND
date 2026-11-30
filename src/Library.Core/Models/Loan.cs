@@ -4,10 +4,20 @@ namespace Library.Core.Models;
 
 public sealed class Loan(LibraryItem item, Member member, DateTime borrowedOn)
 {
+    private static int _nextId = 1;
+
+    public int Id { get; private set; } = _nextId++;
     public LibraryItem Item { get; } = item;
     public Member Member { get; } = member;
+    public DateTime BorrowedOn { get; } = borrowedOn;
     public DateTime DueOn { get; } = borrowedOn + item.LoanPeriod;
     public DateTime? ReturnedOn { get; internal set; }
+
+    internal void RestoreId(int id)
+    {
+        Id = id;
+        _nextId = Math.Max(_nextId, id + 1);
+    }
 
     public int DaysOverdue() => Math.Max(0, ((ReturnedOn ?? LibraryConfig.Today) - DueOn).Days);
 
